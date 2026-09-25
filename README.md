@@ -8,7 +8,7 @@ This program generates an FM modulation, with RDS (Radio Data System) data gener
 
 It is based on the FM transmitter created by Oliver Mattos and Oskar Weigl, and later adapted to using DMA by [Richard Hirst](https://github.com/richardghirst). Christophe Jacquet adapted it and added the RDS data generator and modulator. The transmitter uses the Raspberry Pi's PWM generator to produce VHF signals.
 
-It has been verified to be compatible with Raspberry Pi models 1, 2, 3, 4, Zero and Zero 2.
+It has been verified to be compatible with Raspberry Pi models 1, 2, 3, 4, Zero and Zero 2. Experimental support for the Raspberry Pi 5 is included, using a different mechanism (see below).
 
 ![](doc/vfd_display.jpg)
 
@@ -72,6 +72,39 @@ All arguments are optional:
 
 By default the PS changes back and forth between `Pi-FmRds` and a sequence number, starting at `00000000`. The PS changes around one time per second.
 
+
+### Raspberry Pi 5 support (experimental)
+
+On the Raspberry Pi 5, GPIO, clocks and DMA moved out of the SoC into the RP1
+I/O chip, which sits behind PCIe. None of the BCM283x peripherals that
+PiFmRds normally drives exist there, which is why older versions failed with
+`Failed to map peripheral at 0xfe007000`.
+
+On the Pi 5, PiFmRds instead uses the RP1's `clk_gp0` clock generator,
+driven by the RP1's 200 MHz system PLL through a fractional divider, and
+still output on GPIO 4. Usage is unchanged. Implementation differences:
+
+* The BCM DMA + PWM FIFO pacing mechanism has no userspace-accessible
+  equivalent on the RP1, so the clock divider is rewritten 228,000 times per
+  second by a real-time thread that busy-waits on the CPU clock. This
+  permanently occupies one of the four CPU cores while transmitting. To keep
+  that thread running continuously, the program disables the kernel's
+  real-time scheduler throttling (`sched_rt_runtime_us`) while transmitting,
+  and restores the previous setting on exit.
+* The fractional divider has 16 bits instead of 12, so the frequency
+  resolution is about 6 times finer than on the BCM283x. However, there is
+  no MASH noise shaping, and the divider ratio is small (about 2), so
+  expect somewhat different (likely worse) spurious emissions. As always
+  with PiFmRds, use it for experimentation only, with minimal range.
+* Frequencies within about 300 kHz of 100.0 MHz (an exact integer division
+  of the 200 MHz PLL) make the integer part of the divider flip during
+  modulation; each flip emits a brief out-of-band spur. Prefer other
+  frequencies.
+* If the modulation thread ever starves or gets stalled (e.g. an overloaded
+  system), a warning with underrun/stall counts is printed.
+* If the process dies without any chance to clean up (`kill -9`, out-of-memory
+  kill), the unmodulated carrier keeps transmitting until reboot. To silence
+  it, run `sudo pinctrl set 4 no`, or start and Ctrl-C `pi_fm_rds` again.
 
 ### Clock calibration (only if experiencing difficulties)
 

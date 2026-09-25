@@ -28,7 +28,9 @@ else ifeq ($(shell expr $(RPI_VERSION) \> 1), 1)
 	else ifeq ($(UNAME), aarch64)
 		ARCH_CFLAGS = -march=armv8-a -O2 -pipe -fstack-protector-strong -fno-plt -ffast-math
 	endif
-	ifeq ($(shell expr $(RPI_VERSION) \>= 4), 1)
+	ifeq ($(shell expr $(RPI_VERSION) \>= 5), 1)
+		TARGET = 5
+	else ifeq ($(shell expr $(RPI_VERSION) \>= 4), 1)
 		TARGET = 4
 	else
 		TARGET = 2
@@ -39,10 +41,19 @@ else
 endif
 CFLAGS = $(STD_CFLAGS) $(ARCH_CFLAGS) -DRASPI=$(TARGET)
 
+APP_OBJS = rds.o rds_strings.o waveforms.o mailbox.o pi_fm_rds.o fm_mpx.o control_pipe.o
+APP_LIBS = -lsndfile -lm
+
+# The Raspberry Pi 5 uses the RP1 backend, with a real-time thread.
+ifeq ($(TARGET), 5)
+	APP_OBJS += rp1_fm.o
+	APP_LIBS += -lpthread
+endif
+
 ifneq ($(TARGET), other)
 
-app: rds.o waveforms.o pi_fm_rds.o rds_strings.o fm_mpx.o control_pipe.o mailbox.o
-	$(CC) $(LDFLAGS) -o pi_fm_rds rds.o rds_strings.o waveforms.o mailbox.o pi_fm_rds.o fm_mpx.o control_pipe.o -lsndfile -lm
+app: $(APP_OBJS)
+	$(CC) $(LDFLAGS) -o pi_fm_rds $(APP_OBJS) $(APP_LIBS)
 
 endif
 
@@ -69,8 +80,11 @@ waveforms.o: waveforms.c waveforms.h
 mailbox.o: mailbox.c mailbox.h
 	$(CC) $(CFLAGS) mailbox.c
 
-pi_fm_rds.o: pi_fm_rds.c control_pipe.h fm_mpx.h rds.h mailbox.h
+pi_fm_rds.o: pi_fm_rds.c control_pipe.h fm_mpx.h rds.h mailbox.h rp1_fm.h
 	$(CC) $(CFLAGS) pi_fm_rds.c
+
+rp1_fm.o: rp1_fm.c rp1_fm.h
+	$(CC) $(CFLAGS) rp1_fm.c
 
 rds_wav.o: rds_wav.c
 	$(CC) $(CFLAGS) rds_wav.c

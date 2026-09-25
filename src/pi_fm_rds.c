@@ -130,9 +130,15 @@
 #define DRAM_PHYS_BASE 0xc0000000
 #define MEM_FLAG 0x04
 #define PLLFREQ 750000000.
+#elif (RASPI)==5
+// On the Raspberry Pi 5, GPIO/clocks/DMA live in the RP1 chip behind PCIe;
+// the whole BCM283x peripheral path below is replaced by rp1_fm.c.
+#include "rp1_fm.h"
 #else
 #error Unknown Raspberry Pi version (variable RASPI)
 #endif
+
+#if (RASPI)!=5
 
 #define NUM_SAMPLES        50000
 #define NUM_CBS            (NUM_SAMPLES * 2)
@@ -194,10 +200,14 @@
 
 #define GPFSEL0            (0x00/4)
 
+#endif // (RASPI)!=5
+
 // The deviation specifies how wide the signal is. Use 25.0 for WBFM
 // (broadcast radio) and about 3.5 for NBFM (walkie-talkie style radio)
 #define DEVIATION        25.0
 
+
+#if (RASPI)!=5
 
 typedef struct {
     uint32_t info, src, dst, length,
@@ -240,9 +250,21 @@ udelay(int us)
     nanosleep(&ts, NULL);
 }
 
+#endif // (RASPI)!=5
+
 static void
 terminate(int num)
 {
+#if (RASPI)==5
+    // Stop the modulation thread, kill the carrier and restore the RP1
+    // registers we touched.
+    rp1_fm_stop();
+
+    fm_mpx_close();
+    close_control_pipe();
+
+    printf("Terminating: cleanly stopped the modulation and killed the carrier.\n");
+#else
     // Stop outputting and generating the clock.
     if (clk_reg && gpio_reg && mbox.virt_addr) {
         // Set GPIO4 to be an output (instead of ALT FUNC 0, which is the clock).
@@ -267,6 +289,7 @@ terminate(int num)
     }
 
     printf("Terminating: cleanly deactivated the DMA engine and killed the carrier.\n");
+#endif // RASPI
 
     exit(num);
 }
@@ -281,6 +304,8 @@ fatal(char *fmt, ...)
     va_end(ap);
     terminate(0);
 }
+
+#if (RASPI)!=5
 
 static size_t
 mem_virt_to_phys(void *virt)
@@ -312,6 +337,8 @@ map_peripheral(uint32_t base, uint32_t len)
     return vaddr;
 }
 
+#endif // (RASPI)!=5
+
 
 
 #define SUBSIZE 1
@@ -326,9 +353,20 @@ int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt,
 
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = terminate;
+        // Block all other signals while the handler runs, so that a second
+        // signal cannot re-enter terminate() halfway through the cleanup.
+        sigfillset(&sa.sa_mask);
         sigaction(i, &sa, NULL);
     }
 
+#if (RASPI)==5
+    // The RP1 backend generates the carrier with the clk_gp0 generator on
+    // GPIO4 and modulates it from a real-time thread; no DMA, PWM pacing
+    // or mailbox memory is needed.
+    if (rp1_fm_setup(carrier_freq) < 0) {
+        fatal("Failed to set up the RP1 clock generator.\n");
+    }
+#else
     dma_reg = map_peripheral(DMA_VIRT_BASE, DMA_LEN);
     pwm_reg = map_peripheral(PWM_VIRT_BASE, PWM_LEN);
     clk_reg = map_peripheral(CLK_VIRT_BASE, CLK_LEN);
@@ -446,6 +484,7 @@ int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt,
 
 
     size_t last_cb = (size_t)ctl->cb;
+#endif // RASPI
 
     // Data structures for baseband data
     float data[DATA_SIZE];
@@ -485,6 +524,12 @@ int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt,
     }
 
 
+#if (RASPI)==5
+    if (rp1_fm_start(ppm) < 0) {
+        fatal("Failed to start the modulation thread.\n");
+    }
+#endif
+
     printf("Starting to transmit on %3.1f MHz.\n", carrier_freq/1e6);
 
     for (;;) {
@@ -508,6 +553,27 @@ int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt,
 
         usleep(5000);
 
+#if (RASPI)==5
+        int free_slots = rp1_fm_free_slots();
+
+        // Report if the modulation thread ever starves or stalls (at most
+        // every ~2 s).
+        static uint64_t reported_underruns = 0;
+        static uint64_t reported_resyncs = 0;
+        static int underrun_check = 0;
+        if (++underrun_check >= 400) {
+            underrun_check = 0;
+            uint64_t u = rp1_fm_underruns();
+            uint64_t r = rp1_fm_resyncs();
+            if (u != reported_underruns || r != reported_resyncs) {
+                printf("Warning: modulation trouble so far: %llu underruns, "
+                       "%llu stalls.\n",
+                       (unsigned long long) u, (unsigned long long) r);
+                reported_underruns = u;
+                reported_resyncs = r;
+            }
+        }
+#else
         size_t cur_cb = mem_phys_to_virt(dma_reg[DMA_CONBLK_AD]);
         int last_sample = (last_cb - (size_t)mbox.virt_addr) / (sizeof(dma_cb_t) * 2);
         int this_sample = (cur_cb - (size_t)mbox.virt_addr) / (sizeof(dma_cb_t) * 2);
@@ -515,6 +581,7 @@ int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt,
 
         if (free_slots < 0)
             free_slots += NUM_SAMPLES;
+#endif
 
         while (free_slots >= SUBSIZE) {
             // get more baseband samples if necessary
@@ -530,6 +597,9 @@ int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt,
             data_index++;
             data_len--;
 
+#if (RASPI)==5
+            rp1_fm_push_dval(dval);
+#else
             int intval = (int)((floor)(dval));
             //int frac = (int)((dval - (float)intval) * SUBSIZE);
 
@@ -537,10 +607,13 @@ int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt,
             ctl->sample[last_sample++] = (0x5A << 24 | freq_ctl) + intval; //(frac > j ? intval + 1 : intval);
             if (last_sample == NUM_SAMPLES)
                 last_sample = 0;
+#endif
 
             free_slots -= SUBSIZE;
         }
+#if (RASPI)!=5
         last_cb = (size_t)(mbox.virt_addr + last_sample * sizeof(dma_cb_t) * 2);
+#endif
     }
 
     return 0;
