@@ -345,7 +345,7 @@ map_peripheral(uint32_t base, uint32_t len)
 #define DATA_SIZE 5000
 
 
-int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt, float ppm, char *control_pipe) {
+int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt, float ppm, char *control_pipe, int drive_ma) {
     // Catch all signals possible - it is vital we kill the DMA engine
     // on process exit!
     for (int i = 0; i < 64; i++) {
@@ -363,7 +363,7 @@ int tx(uint32_t carrier_freq, char *audio_file, uint16_t pi, char *ps, char *rt,
     // The RP1 backend generates the carrier with the clk_gp0 generator on
     // GPIO4 and modulates it from a real-time thread; no DMA, PWM pacing
     // or mailbox memory is needed.
-    if (rp1_fm_setup(carrier_freq) < 0) {
+    if (rp1_fm_setup(carrier_freq, drive_ma) < 0) {
         fatal("Failed to set up the RP1 clock generator.\n");
     }
 #else
@@ -628,6 +628,7 @@ int main(int argc, char **argv) {
     char *rt = "PiFmRds: live FM-RDS transmission from the RaspberryPi";
     uint16_t pi = 0x1234;
     float ppm = 0;
+    int drive_ma = 2;
 
 
     // Parse command-line arguments
@@ -660,10 +661,19 @@ int main(int argc, char **argv) {
         } else if(strcmp("-ctl", arg)==0 && param != NULL) {
             i++;
             control_pipe = param;
+        } else if(strcmp("-drive", arg)==0 && param != NULL) {
+            i++;
+            drive_ma = atoi(param);
+            if(drive_ma != 2 && drive_ma != 4 && drive_ma != 8 && drive_ma != 12)
+                fatal("Incorrect drive strength. Must be 2, 4, 8 or 12 (mA).\n");
+#if (RASPI)!=5
+            printf("Note: -drive only has an effect on the Raspberry Pi 5.\n");
+#endif
         } else {
             fatal("Unrecognised argument: %s.\n"
             "Syntax: pi_fm_rds [-freq freq] [-audio file] [-ppm ppm_error] [-pi pi_code]\n"
-            "                  [-ps ps_text] [-rt rt_text] [-ctl control_pipe]\n", arg);
+            "                  [-ps ps_text] [-rt rt_text] [-ctl control_pipe]\n"
+            "                  [-drive 2|4|8|12]   (Raspberry Pi 5 only)\n", arg);
         }
     }
 
@@ -672,7 +682,7 @@ int main(int argc, char **argv) {
     char* locale = setlocale(LC_ALL, "");
     printf("Locale set to %s.\n", locale);
 
-    int errcode = tx(carrier_freq, audio_file, pi, ps, rt, ppm, control_pipe);
+    int errcode = tx(carrier_freq, audio_file, pi, ps, rt, ppm, control_pipe, drive_ma);
 
     terminate(errcode);
 }

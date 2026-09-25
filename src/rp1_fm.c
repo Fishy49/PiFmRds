@@ -73,7 +73,7 @@
 #define PAD_OD            (1u << 7)
 #define PAD_IE            (1u << 6)
 #define PAD_DRIVE_MASK    (3u << 4)
-#define PAD_DRIVE_12MA    (3u << 4)
+#define PAD_DRIVE_SHIFT   4       /* 0=2mA 1=4mA 2=8mA 3=12mA */
 #define PAD_PUE           (1u << 3)
 #define PAD_PDE           (1u << 2)
 #define PAD_SLEWFAST      (1u << 0)
@@ -151,8 +151,21 @@ static uint32_t div_fp_for(double freq_hz)
     return (uint32_t) llround(d);
 }
 
-int rp1_fm_setup(uint32_t carrier_freq)
+int rp1_fm_setup(uint32_t carrier_freq, int drive_ma)
 {
+    uint32_t drive_bits;
+
+    switch (drive_ma) {
+    case 2:  drive_bits = 0; break;
+    case 4:  drive_bits = 1; break;
+    case 8:  drive_bits = 2; break;
+    case 12: drive_bits = 3; break;
+    default:
+        fprintf(stderr, "Invalid drive strength %d mA (use 2, 4, 8 or 12).\n",
+                drive_ma);
+        return -1;
+    }
+
     clk_base  = map_phys(RP1_CLOCKS_PHYS,  0x1000);
     io_base   = map_phys(RP1_IOBANK0_PHYS, 0x1000);
     pads_base = map_phys(RP1_PADS0_PHYS,   0x1000);
@@ -194,11 +207,17 @@ int rp1_fm_setup(uint32_t carrier_freq)
     reg_wr(clk_base, CLK_GP0_CTRL, ctrl | CLK_CTRL_ENABLE);
     reg_wr(clk_base, GPCLK_OE_CTRL, reg_rd(clk_base, GPCLK_OE_CTRL) | 1);
 
-    /* GPIO4 pad: enable output, max drive, fast slew; then route GPCLK0. */
+    /* GPIO4 pad: enable output with the requested drive strength; slow
+     * slew unless driving at the maximum, since slower edges mean fewer
+     * harmonics. Then route GPCLK0 to the pin. */
     uint32_t pad = saved.pad;
-    pad &= ~(PAD_OD | PAD_IE | PAD_DRIVE_MASK | PAD_PUE | PAD_PDE);
-    pad |= PAD_DRIVE_12MA | PAD_SLEWFAST;
+    pad &= ~(PAD_OD | PAD_IE | PAD_DRIVE_MASK | PAD_PUE | PAD_PDE | PAD_SLEWFAST);
+    pad |= drive_bits << PAD_DRIVE_SHIFT;
+    if (drive_ma == 12)
+        pad |= PAD_SLEWFAST;
     reg_wr(pads_base, PAD_GPIO4, pad);
+    printf("GPIO4 drive strength: %d mA, %s slew.\n", drive_ma,
+           drive_ma == 12 ? "fast" : "slow");
     reg_wr(io_base, GPIO4_CTRL,
            (saved.gpio_ctrl & ~FUNCSEL_MASK) | FUNCSEL_GPCLK0);
 

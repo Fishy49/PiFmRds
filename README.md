@@ -100,6 +100,12 @@ still output on GPIO 4. Usage is unchanged. Implementation differences:
   of the 200 MHz PLL) make the integer part of the divider flip during
   modulation; each flip emits a brief out-of-band spur. Prefer other
   frequencies.
+* The GPIO 4 pad drive strength is selectable with `-drive 2|4|8|12` (mA)
+  and defaults to the gentlest setting, 2 mA with slow slew. The signal is a
+  square wave rich in harmonics that land in aviation, amateur and public
+  safety bands; the slower edges of the low settings reduce those harmonics,
+  and a short antenna wire (a few centimetres, or none) reduces them far more
+  than any pad setting does. Use 12 mA (fast slew) only if you know why.
 * If the modulation thread ever starves or gets stalled (e.g. an overloaded
   system), a warning with underrun/stall counts is printed.
 * If the process dies without any chance to clean up (`kill -9`, out-of-memory

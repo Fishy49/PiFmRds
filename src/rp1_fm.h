@@ -13,8 +13,11 @@
 
 #include <stdint.h>
 
-/* Map RP1 registers and start an unmodulated carrier on GPIO4. */
-int rp1_fm_setup(uint32_t carrier_freq);
+/* Map RP1 registers and start an unmodulated carrier on GPIO4.
+ * drive_ma is the GPIO4 pad drive strength: 2, 4, 8 or 12 (mA). Lower
+ * settings mean a weaker signal and, with the slower edges that come with
+ * them, fewer harmonics; 12 also enables fast slew. */
+int rp1_fm_setup(uint32_t carrier_freq, int drive_ma);
 
 /* Start the real-time thread that applies one frequency sample every
  * 1/228000 s (adjusted by ppm). Call after rp1_fm_setup(). */
